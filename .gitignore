@@ -1,0 +1,51 @@
+# TLS Supervisor .gitignore
+
+# Configuration (contains sensitive data)
+config/supervisor.conf
+config/*.local.conf
+
+# Backups (can be large)
+backups/*
+!backups/.gitkeep
+
+# Logs
+logs/*
+!logs/.gitkeep
+
+# Ansible sensitive files
+ansible/inventory/hosts.yml
+ansible/inventory/*.local.yml
+ansible/vault.yml
+*.vault
+
+# SSH keys
+*.pem
+*.key
+id_rsa*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+venv/
+.env
+
+# Docker
+docker/.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temp files
+*.tmp
+*.temp
+/tmp/

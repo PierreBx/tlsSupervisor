@@ -1,0 +1,313 @@
+---
+# TLS Supervisor - Full Raspberry Pi Provisioning Playbook
+# This playbook sets up a fresh Raspberry Pi with Docker and WordPress
+
+- name: Provision Raspberry Pi for WordPress
+  hosts: raspberry_pi
+  become: true
+
+  vars:
+    # Default paths
+    wordpress_compose_path: "{{ wordpress_compose_path | default('/opt/wordpress') }}"
+    wordpress_data_path: "{{ wordpress_data_path | default('/var/wordpress') }}"
+
+    # Default credentials (should be overridden in inventory or vault)
+    mysql_root_password: "{{ mysql_root_password | default('root_password_change_me') }}"
+    mysql_database: "{{ mysql_database | default('wordpress') }}"
+    mysql_user: "{{ mysql_user | default('wordpress') }}"
+    mysql_password: "{{ mysql_password | default('wp_password_change_me') }}"
+
+    # WordPress settings
+    wordpress_domain: "{{ wordpress_domain | default('localhost') }}"
+
+  pre_tasks:
+    - name: Display provisioning info
+      debug:
+        msg: |
+          Provisioning Raspberry Pi for WordPress
+          ----------------------------------------
+          Host: {{ ansible_host }}
+          WordPress path: {{ wordpress_compose_path }}
+          Domain: {{ wordpress_domain }}
+
+  tasks:
+    #==========================================================================
+    # SYSTEM PREPARATION
+    #==========================================================================
+    - name: Update apt cache
+      apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Upgrade all packages
+      apt:
+        upgrade: dist
+      when: full_upgrade | default(false)
+
+    - name: Install required packages
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - lsb-release
+          - python3-pip
+          - python3-docker
+          - git
+          - vim
+          - htop
+          - ncdu
+          - rsync
+          - unzip
+          - fail2ban
+          - ufw
+        state: present
+
+    #==========================================================================
+    # DOCKER INSTALLATION
+    #==========================================================================
+    - name: Check if Docker is installed
+      command: docker --version
+      register: docker_check
+      changed_when: false
+      failed_when: false
+
+    - name: Install Docker using convenience script
+      when: docker_check.rc != 0
+      block:
+        - name: Download Docker install script
+          get_url:
+            url: https://get.docker.com
+            dest: /tmp/get-docker.sh
+            mode: '0755'
+
+        - name: Run Docker install script
+          command: /tmp/get-docker.sh
+          args:
+            creates: /usr/bin/docker
+
+        - name: Remove Docker install script
+          file:
+            path: /tmp/get-docker.sh
+            state: absent
+
+    - name: Add user to docker group
+      user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: true
+
+    - name: Ensure Docker service is running
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Install Docker Compose plugin
+      apt:
+        name: docker-compose-plugin
+        state: present
+      when: docker_check.rc != 0
+
+    #==========================================================================
+    # FIREWALL CONFIGURATION
+    #==========================================================================
+    - name: Configure UFW defaults
+      ufw:
+        direction: "{{ item.direction }}"
+        policy: "{{ item.policy }}"
+      loop:
+        - { direction: 'incoming', policy: 'deny' }
+        - { direction: 'outgoing', policy: 'allow' }
+
+    - name: Allow SSH through firewall
+      ufw:
+        rule: allow
+        port: '22'
+        proto: tcp
+
+    - name: Allow HTTP through firewall
+      ufw:
+        rule: allow
+        port: '80'
+        proto: tcp
+
+    - name: Allow HTTPS through firewall
+      ufw:
+        rule: allow
+        port: '443'
+        proto: tcp
+
+    - name: Enable UFW
+      ufw:
+        state: enabled
+
+    #==========================================================================
+    # DIRECTORY STRUCTURE
+    #==========================================================================
+    - name: Create WordPress directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - "{{ wordpress_compose_path }}"
+        - "{{ wordpress_data_path }}"
+        - "{{ wordpress_data_path }}/db"
+        - "{{ wordpress_data_path }}/wp-content"
+        - "{{ wordpress_data_path }}/logs"
+
+    #==========================================================================
+    # DOCKER COMPOSE CONFIGURATION
+    #==========================================================================
+    - name: Create docker-compose.yml
+      template:
+        src: ../templates/docker-compose.yml.j2
+        dest: "{{ wordpress_compose_path }}/docker-compose.yml"
+        mode: '0644'
+
+    - name: Create .env file for Docker Compose
+      template:
+        src: ../templates/env.j2
+        dest: "{{ wordpress_compose_path }}/.env"
+        mode: '0600'
+
+    - name: Create nginx configuration
+      template:
+        src: ../templates/nginx.conf.j2
+        dest: "{{ wordpress_compose_path }}/nginx.conf"
+        mode: '0644'
+      when: use_nginx | default(true)
+
+    #==========================================================================
+    # LAUNCH WORDPRESS
+    #==========================================================================
+    - name: Pull Docker images
+      command: docker compose pull
+      args:
+        chdir: "{{ wordpress_compose_path }}"
+      changed_when: true
+
+    - name: Start WordPress containers
+      command: docker compose up -d
+      args:
+        chdir: "{{ wordpress_compose_path }}"
+      changed_when: true
+
+    - name: Wait for MySQL to be ready
+      command: >
+        docker exec wordpress_db
+        mysqladmin ping -h localhost -u root --password={{ mysql_root_password }}
+      register: mysql_ready
+      until: mysql_ready.rc == 0
+      retries: 30
+      delay: 5
+      changed_when: false
+
+    - name: Wait for WordPress to be ready
+      uri:
+        url: "http://localhost/wp-admin/install.php"
+        status_code: [200, 302]
+      register: wp_ready
+      until: wp_ready.status in [200, 302]
+      retries: 30
+      delay: 5
+
+    #==========================================================================
+    # BACKUP RESTORATION (Optional)
+    #==========================================================================
+    - name: Check for backup to restore
+      local_action:
+        module: find
+        paths: "{{ backup_source_path | default('./backups') }}"
+        patterns: "backup_*"
+        file_type: directory
+      register: backup_dirs
+      when: backup_restore_on_provision | default(false)
+      become: false
+
+    - name: Restore from latest backup
+      when:
+        - backup_restore_on_provision | default(false)
+        - backup_dirs.files | length > 0
+      block:
+        - name: Find latest backup
+          set_fact:
+            latest_backup: "{{ (backup_dirs.files | sort(attribute='mtime', reverse=true) | first).path }}"
+
+        - name: Display backup to restore
+          debug:
+            msg: "Restoring from: {{ latest_backup }}"
+
+        - name: Find database backup file
+          local_action:
+            module: find
+            paths: "{{ latest_backup }}"
+            patterns: "*_database.sql.gz"
+          register: db_backup
+          become: false
+
+        - name: Copy database backup to server
+          copy:
+            src: "{{ db_backup.files[0].path }}"
+            dest: /tmp/restore_db.sql.gz
+          when: db_backup.files | length > 0
+
+        - name: Restore database
+          shell: |
+            gunzip -c /tmp/restore_db.sql.gz | docker exec -i wordpress_db mysql -u{{ mysql_user }} -p{{ mysql_password }} {{ mysql_database }}
+          when: db_backup.files | length > 0
+
+        - name: Clean up database backup
+          file:
+            path: /tmp/restore_db.sql.gz
+            state: absent
+
+    #==========================================================================
+    # FINAL CONFIGURATION
+    #==========================================================================
+    - name: Create backup script on server
+      copy:
+        content: |
+          #!/bin/bash
+          # Quick backup script for cron
+          BACKUP_DIR="{{ wordpress_data_path }}/backups"
+          mkdir -p "$BACKUP_DIR"
+          TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+          docker exec wordpress_db mysqldump -u{{ mysql_user }} -p{{ mysql_password }} {{ mysql_database }} | gzip > "$BACKUP_DIR/db_$TIMESTAMP.sql.gz"
+          # Keep only last 7 daily backups
+          find "$BACKUP_DIR" -name "db_*.sql.gz" -mtime +7 -delete
+        dest: /opt/wordpress/backup.sh
+        mode: '0755'
+
+    - name: Set up daily backup cron job
+      cron:
+        name: "WordPress daily backup"
+        hour: "3"
+        minute: "0"
+        job: "/opt/wordpress/backup.sh"
+        user: root
+
+    - name: Display completion message
+      debug:
+        msg: |
+          ==========================================
+          WordPress Provisioning Complete!
+          ==========================================
+
+          Your WordPress site is now running at:
+          http://{{ wordpress_domain }}
+
+          To complete setup, visit:
+          http://{{ wordpress_domain }}/wp-admin/install.php
+
+          SSH access:
+          ssh {{ ansible_user }}@{{ ansible_host }}
+
+          Docker commands:
+          cd {{ wordpress_compose_path }}
+          docker compose ps
+          docker compose logs -f
+
+          ==========================================

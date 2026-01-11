@@ -1,0 +1,148 @@
+# TLS Supervisor Configuration
+# Copy this file to supervisor.conf and edit with your values
+
+#==============================================================================
+# RASPBERRY PI CONNECTION
+#==============================================================================
+[raspberry]
+# IP address or hostname of your Raspberry Pi
+host=192.168.1.100
+
+# SSH user (usually 'pi' for Raspberry Pi OS)
+user=pi
+
+# Path to your SSH private key
+ssh_key=~/.ssh/id_rsa
+
+# SSH port (default: 22)
+ssh_port=22
+
+# Connection timeout in seconds
+timeout=10
+
+#==============================================================================
+# WORDPRESS DOCKER CONFIGURATION
+#==============================================================================
+[wordpress]
+# Path to WordPress docker-compose on the Raspberry Pi
+compose_path=/opt/wordpress
+
+# Docker container names (adjust to match your setup)
+db_container=wordpress_db
+wp_container=wordpress_app
+nginx_container=wordpress_nginx
+
+# Database configuration
+db_name=wordpress
+db_user=wordpress
+# Note: db_password should be in a separate .env file or use Docker secrets
+
+# WordPress site URL (for health checks)
+site_url=http://localhost
+
+#==============================================================================
+# BACKUP CONFIGURATION
+#==============================================================================
+[backup]
+# Local directory to store backups (on your laptop)
+local_path=./backups
+
+# Number of days to retain backups
+retention_days=30
+
+# Maximum number of backups to keep (0 = unlimited, respects retention_days)
+max_backups=50
+
+# Compression level (1-9, higher = smaller but slower)
+compression_level=6
+
+# Include WordPress uploads in backup (can be large)
+include_uploads=true
+
+# Include themes in backup
+include_themes=true
+
+# Include plugins in backup
+include_plugins=true
+
+# Remote backup (optional)
+# remote_type=s3|sftp|none
+remote_type=none
+# remote_path=s3://bucket-name/backups
+# remote_credentials=~/.aws/credentials
+
+#==============================================================================
+# MONITORING CONFIGURATION
+#==============================================================================
+[monitoring]
+# Check interval in seconds for watch mode
+check_interval=60
+
+# Enable desktop notifications (requires notify-send on Linux, osascript on macOS)
+notifications=true
+
+# Disk usage warning threshold (percentage)
+disk_warning_threshold=80
+
+# Disk usage critical threshold (percentage)
+disk_critical_threshold=90
+
+# Memory usage warning threshold (percentage)
+memory_warning_threshold=80
+
+# CPU load warning threshold (1-minute average)
+cpu_warning_threshold=2.0
+
+# Log file location
+log_file=./logs/supervisor.log
+
+#==============================================================================
+# WORDPRESS HEALTH CHECKS
+#==============================================================================
+[healthcheck]
+# Enable WordPress HTTP health check
+http_check=true
+
+# Expected HTTP status code
+expected_status=200
+
+# Health check endpoint (relative to site_url)
+health_endpoint=/wp-admin/admin-ajax.php?action=health-check
+
+# Timeout for HTTP checks in seconds
+http_timeout=10
+
+#==============================================================================
+# ANSIBLE PROVISIONING
+#==============================================================================
+[ansible]
+# Default inventory file
+inventory=./ansible/inventory/hosts.yml
+
+# SSH user for provisioning (may differ from regular access)
+provision_user=pi
+
+# Become (sudo) password - leave empty to prompt
+# become_password=
+
+# Additional ansible options
+extra_vars=
+
+#==============================================================================
+# NOTIFICATIONS (Optional)
+#==============================================================================
+[notifications]
+# Enable email notifications
+email_enabled=false
+# email_to=your@email.com
+# email_from=supervisor@localhost
+# smtp_host=localhost
+# smtp_port=25
+
+# Enable Slack notifications
+slack_enabled=false
+# slack_webhook_url=https://hooks.slack.com/services/xxx
+
+# Enable webhook notifications
+webhook_enabled=false
+# webhook_url=https://your-webhook-endpoint.com/notify

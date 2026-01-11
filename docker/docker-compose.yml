@@ -1,0 +1,84 @@
+# TLS Supervisor Docker Compose
+# Run the supervisor in a containerized environment
+
+services:
+  supervisor:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: tls-supervisor
+    volumes:
+      # Configuration (mount your config file)
+      - ../config:/app/config:ro
+
+      # Backups storage
+      - ../backups:/app/backups
+
+      # Logs
+      - ../logs:/app/logs
+
+      # SSH keys for accessing Raspberry Pi
+      - ~/.ssh:/root/.ssh:ro
+
+      # Ansible inventory (optional, for provisioning)
+      - ../ansible/inventory:/app/ansible/inventory:ro
+
+    # Override default command via environment or command line
+    # docker compose run supervisor status
+    # docker compose run supervisor backup full
+
+    environment:
+      - CONFIG_FILE=/app/config/supervisor.conf
+
+    # Network access for SSH connections
+    network_mode: host
+
+    # Interactive mode for confirmations
+    stdin_open: true
+    tty: true
+
+  # Watch mode - continuous monitoring
+  watcher:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: tls-supervisor-watcher
+    volumes:
+      - ../config:/app/config:ro
+      - ../logs:/app/logs
+      - ~/.ssh:/root/.ssh:ro
+    environment:
+      - CONFIG_FILE=/app/config/supervisor.conf
+    network_mode: host
+    command: ["watch"]
+    restart: unless-stopped
+    profiles:
+      - monitoring
+
+  # Scheduled backup service
+  backup-scheduler:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: tls-supervisor-backup
+    volumes:
+      - ../config:/app/config:ro
+      - ../backups:/app/backups
+      - ../logs:/app/logs
+      - ~/.ssh:/root/.ssh:ro
+    environment:
+      - CONFIG_FILE=/app/config/supervisor.conf
+    network_mode: host
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        echo "Backup scheduler started"
+        while true; do
+          echo "[$(date)] Running scheduled backup..."
+          /app/tls-supervisor.sh backup full
+          echo "[$(date)] Backup complete. Sleeping for 24 hours..."
+          sleep 86400
+        done
+    restart: unless-stopped
+    profiles:
+      - scheduled-backup
